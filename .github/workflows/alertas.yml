@@ -1,33 +1,36 @@
-name: Alertas iBroker (MNQ / MES)
+name: Alertas iBroker (MNQ y MES)
 
 on:
   schedule:
-    - cron: "30 23 * * 1-5"
-  workflow_dispatch:
+    # Lunes a viernes a las 23:30 UTC (00:30 hora España en invierno)
+    - cron: '30 23 * * 1-5'
+  workflow_dispatch: # Permite ejecutarlo manualmente para probar
 
 permissions:
-  contents: write
+  contents: write # Necesario para guardar state_ibroker.json
+
+concurrency:
+  group: run-bot
+  cancel-in-progress: false
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-
     steps:
       - name: Descargar código
         uses: actions/checkout@v4
         with:
           ref: main
-          fetch-depth: 0
 
       - name: Configurar Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: '3.11'
 
-      - name: Instalar dependencias
-        run: pip install yfinance pandas numpy requests
+      - name: Instalar librerías
+        run: pip install pandas numpy yfinance requests
 
-      - name: Ejecutar bot de alertas
+      - name: Ejecutar bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -38,6 +41,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state_ibroker.json
-          git diff --cached --quiet || git commit -m "Actualizar estado del bot"
+          git diff --staged --quiet || git commit -m "Actualizar estado del bot"
           git pull --rebase --autostash origin main
           git push
