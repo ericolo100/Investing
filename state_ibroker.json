@@ -1,0 +1,12 @@
+{
+  "MNQ": {
+    "in_position": false,
+    "last_alert_key": null,
+    "last_bar": "2026-12-24"
+  },
+  "MES": {
+    "in_position": true,
+    "last_alert_key": "2026-12-24:BUY",
+    "last_bar": "2026-12-24"
+  }
+}
