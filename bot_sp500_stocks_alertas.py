@@ -117,11 +117,11 @@ def extraer_cierres(df_download: pd.DataFrame, ticker: str, total_tickers: int) 
 
 
 def enviar_telegram(mensaje: str) -> None:
-    token = os.getenv("TELEGRAM_TOKEN", "").strip()
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
     if not token or not chat_id:
-        print("Aviso: TELEGRAM_TOKEN o TELEGRAM_CHAT_ID no configurados. Mensaje no enviado.")
+        print("Aviso: TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID no configurados. Mensaje no enviado.")
         print(mensaje)
         return
 
