@@ -116,18 +116,32 @@ def extraer_cierres(df_download: pd.DataFrame, ticker: str, total_tickers: int) 
         return None
 
 
-def enviar_telegram(mensaje: str) -> None:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+def obtener_credenciales_telegram() -> tuple[str, str]:
+    token = (
+        os.getenv("TELEGRAM_TOKEN")
+        or os.getenv("TELEGRAM_BOT_TOKEN")
+        or ""
+    ).strip()
+    chat_id = (
+        os.getenv("TELEGRAM_CHAT_ID")
+        or os.getenv("TELEGRAM_CHANNEL_ID")
+        or ""
+    ).strip()
+    return token, chat_id
+
+
+def enviar_telegram(mensaje: str) -> bool:
+    token, chat_id = obtener_credenciales_telegram()
 
     if not token or not chat_id:
-        print("Aviso: TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID no configurados. Mensaje no enviado.")
+        print("Aviso: token o chat_id de Telegram no configurados. Mensaje no enviado.")
         print(mensaje)
-        return
+        return False
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     max_len = 3900
     chunks = [mensaje[i : i + max_len] for i in range(0, len(mensaje), max_len)]
+    todo_ok = True
 
     for idx, chunk in enumerate(chunks, start=1):
         payload = {
@@ -138,9 +152,20 @@ def enviar_telegram(mensaje: str) -> None:
         try:
             resp = requests.post(url, json=payload, timeout=20)
             if resp.status_code != 200:
+                todo_ok = False
                 print(f"Error Telegram (parte {idx}): {resp.status_code} {resp.text}")
+            else:
+                data = resp.json() if resp.content else {}
+                if not data.get("ok", False):
+                    todo_ok = False
+                    print(f"Error Telegram API (parte {idx}): {data}")
+                else:
+                    print(f"Telegram enviado correctamente (parte {idx}/{len(chunks)}).")
         except Exception as exc:
+            todo_ok = False
             print(f"Excepción enviando a Telegram (parte {idx}): {exc}")
+
+    return todo_ok
 
 
 def evaluar_ticker(cierres: pd.Series, en_posicion: bool) -> tuple[str | None, dict[str, float]]:
@@ -220,6 +245,7 @@ def main() -> None:
 
     ahora = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     duracion = round(time.time() - inicio, 1)
+    enviado = False
 
     if entradas or salidas:
         lineas = [f"📊 Alertas Stocks 1D ({ahora})", ""]
@@ -236,14 +262,14 @@ def main() -> None:
                 lineas.append(
                     f"• {t}: C={d['close']:.2f} | SMA200={d['sma200']:.2f}"
                 )
-        enviar_telegram("\n".join(lineas).strip())
+        enviado = enviar_telegram("\n".join(lineas).strip())
     else:
         print(f"Sin señales nuevas en {len(tickers)} tickers ({duracion}s).")
 
     print(
         f"Resumen -> Tickers: {len(tickers)} | Entradas: {len(entradas)} | "
-        f"Salidas: {len(salidas)} | Posiciones activas: {sum(1 for v in estado.values() if v)} | "
-        f"Tiempo: {duracion}s"
+        f"Salidas: {len(salidas)} | Telegram enviado: {enviado} | "
+        f"Posiciones activas: {sum(1 for v in estado.values() if v)} | Tiempo: {duracion}s"
     )
 
 
