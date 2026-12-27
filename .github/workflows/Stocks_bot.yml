@@ -4,7 +4,7 @@ on:
   schedule:
     # 22:15 UTC (L-V). En horario de verano CEST (España), cámbialo a "15 21 * * 1-5"
     - cron: "15 22 * * 1-5"
-  workflow_dispatch:
+  workflow_dispatch: # Permite lanzarlo a mano desde la pestaña Actions
 
 permissions:
   contents: write
@@ -33,9 +33,7 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          # Si tu script está dentro de la carpeta con espacio, usa:
-          # python "SP500 stocks/bot.py"
-          python bot.py
+          python bot_sp500_stocks_alertas.py
 
       - name: Persist estado_posiciones.json
         run: |
@@ -44,13 +42,12 @@ jobs:
 
           git pull --rebase --autostash origin main
 
-          git add estado_posiciones.json
-          # Descomenta si también quieres guardar la caché de tickers:
-          # git add tickers_cache.json
+          [ -f estado_posiciones.json ] && git add estado_posiciones.json
+          [ -f tickers_cache.json ] && git add tickers_cache.json
 
           if git diff --staged --quiet; then
-            echo "Sin cambios en estado_posiciones.json"
+            echo "Sin cambios para guardar"
           else
-            git commit -m "chore: actualizar estado_posiciones.json [skip ci]"
+            git commit -m "chore: actualizar estado de posiciones [skip ci]"
             git push
           fi
