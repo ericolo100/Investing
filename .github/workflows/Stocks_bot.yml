@@ -1,29 +1,56 @@
-name: Daily Stock Scanner
+name: Stocks Bot Daily
 
 on:
   schedule:
-    - cron: "15 22 * * 1-5" # ~22:15 UTC (ajustar a 21:15 UTC en horario de verano CEST)
+    # 22:15 UTC (L-V). En horario de verano CEST (España), cámbialo a "15 21 * * 1-5"
+    - cron: "15 22 * * 1-5"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  scan:
+  run-bot:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt
-      - env:
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run strategy scanner
+        env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python bot.py
-      - run: |
+        run: |
+          # Si tu script está dentro de la carpeta con espacio, usa:
+          # python "SP500 stocks/bot.py"
+          python bot.py
+
+      - name: Persist estado_posiciones.json
+        run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add estado_posiciones.json tickers_cache.json 2>/dev/null || true
-          git diff --staged --quiet || (git commit -m "Update positions state" && git push)
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git pull --rebase --autostash origin main
+
+          git add estado_posiciones.json
+          # Descomenta si también quieres guardar la caché de tickers:
+          # git add tickers_cache.json
+
+          if git diff --staged --quiet; then
+            echo "Sin cambios en estado_posiciones.json"
+          else
+            git commit -m "chore: actualizar estado_posiciones.json [skip ci]"
+            git push
+          fi
