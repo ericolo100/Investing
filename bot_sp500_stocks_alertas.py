@@ -13,7 +13,7 @@ TICKERS_FILE = "tickers_usa.json"
 
 # Lista base verificada (formato Yahoo Finance: puntos reemplazados por guiones)
 TICKERS_SP500_BASE = [
-    "AAPL", "ABBV", "ABT", "ADI", "AMAT", "AMD", "AMGN", "AMZN", "ANET", "APH",
+    "AAPL", "ABBV", "ABT", "ADI", "AMAT", "AMD", "AMGN", "AMZN", "ANET", "RACE",
     "AVGO", "AXP", "BAC", "BLK", "BRK-B", "C", "CAT", "COP", "COST", "CRWD",
     "CSCO", "CVX", "DELL", "DIS", "GE", "GEV", "GILD", "GOOGL", "GS", "HD",
     "IBM", "INTC", "JNJ", "JPM", "KLAC", "KO", "LIN", "LLY", "LRCX", "MA",
