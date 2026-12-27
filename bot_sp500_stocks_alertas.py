@@ -118,7 +118,7 @@ def extraer_cierres(df_download: pd.DataFrame, ticker: str, total_tickers: int) 
 
 def obtener_credenciales_telegram() -> tuple[str, str]:
     token = (
-        os.getenv("TELEGRAM_BOT_TOKEN")
+        os.getenv("TELEGRAM_TOKEN")
         or os.getenv("TELEGRAM_BOT_TOKEN")
         or ""
     ).strip()
@@ -130,7 +130,7 @@ def obtener_credenciales_telegram() -> tuple[str, str]:
     return token, chat_id
 
 
-def enviar_telegram(mensaje: str) -> bool:
+def enviar_telegram(mensaje: str, max_reintentos: int = 3) -> bool:
     token, chat_id = obtener_credenciales_telegram()
 
     if not token or not chat_id:
@@ -149,21 +149,42 @@ def enviar_telegram(mensaje: str) -> bool:
             "text": chunk,
             "disable_web_page_preview": True,
         }
-        try:
-            resp = requests.post(url, json=payload, timeout=20)
-            if resp.status_code != 200:
-                todo_ok = False
-                print(f"Error Telegram (parte {idx}): {resp.status_code} {resp.text}")
-            else:
-                data = resp.json() if resp.content else {}
-                if not data.get("ok", False):
-                    todo_ok = False
-                    print(f"Error Telegram API (parte {idx}): {data}")
+        parte_ok = False
+
+        for intento in range(1, max_reintentos + 1):
+            try:
+                resp = requests.post(url, json=payload, timeout=20)
+                if resp.status_code == 200:
+                    data = resp.json() if resp.content else {}
+                    if data.get("ok", False):
+                        print(f"Telegram enviado correctamente (parte {idx}/{len(chunks)}).")
+                        parte_ok = True
+                        break
+                    print(f"Error Telegram API (parte {idx}, intento {intento}): {data}")
+                    break
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    espera = 2 * intento
+                    print(
+                        f"Aviso Telegram transitorio (parte {idx}, intento {intento}): "
+                        f"{resp.status_code}. Reintentando en {espera}s..."
+                    )
+                    time.sleep(espera)
+                    continue
+                print(f"Error Telegram (parte {idx}, intento {intento}): {resp.status_code} {resp.text}")
+                break
+            except Exception as exc:
+                if intento < max_reintentos:
+                    espera = 2 * intento
+                    print(
+                        f"Excepción enviando a Telegram (parte {idx}, intento {intento}): "
+                        f"{exc}. Reintentando en {espera}s..."
+                    )
+                    time.sleep(espera)
                 else:
-                    print(f"Telegram enviado correctamente (parte {idx}/{len(chunks)}).")
-        except Exception as exc:
+                    print(f"Excepción enviando a Telegram (parte {idx}): {exc}")
+
+        if not parte_ok:
             todo_ok = False
-            print(f"Excepción enviando a Telegram (parte {idx}): {exc}")
 
     return todo_ok
 
@@ -245,7 +266,7 @@ def main() -> None:
 
     ahora = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     duracion = round(time.time() - inicio, 1)
-    enviado = False
+    estado_telegram = "no_aplicable"
 
     if entradas or salidas:
         lineas = [f"📊 Alertas Stocks 1D ({ahora})", ""]
@@ -263,12 +284,13 @@ def main() -> None:
                     f"• {t}: C={d['close']:.2f} | SMA200={d['sma200']:.2f}"
                 )
         enviado = enviar_telegram("\n".join(lineas).strip())
+        estado_telegram = "enviado" if enviado else "fallido"
     else:
         print(f"Sin señales nuevas en {len(tickers)} tickers ({duracion}s).")
 
     print(
         f"Resumen -> Tickers: {len(tickers)} | Entradas: {len(entradas)} | "
-        f"Salidas: {len(salidas)} | Telegram enviado: {enviado} | "
+        f"Salidas: {len(salidas)} | Telegram: {estado_telegram} | "
         f"Posiciones activas: {sum(1 for v in estado.values() if v)} | Tiempo: {duracion}s"
     )
 
