@@ -118,13 +118,13 @@ def extraer_cierres(df_download: pd.DataFrame, ticker: str, total_tickers: int) 
 
 def obtener_credenciales_telegram() -> tuple[str, str]:
     token = (
-        os.getenv("TELEGRAM_TOKEN")
+        os.getenv("TELEGRAM_BOT_TOKEN")
         or os.getenv("TELEGRAM_BOT_TOKEN")
         or ""
     ).strip()
     chat_id = (
         os.getenv("TELEGRAM_CHAT_ID")
-        or os.getenv("TELEGRAM_CHANNEL_ID")
+        or os.getenv("TELEGRAM_CHAT_ID")
         or ""
     ).strip()
     return token, chat_id
