@@ -13,7 +13,7 @@ TICKERS_FILE = "tickers_usa.json"
 
 # Lista base verificada (formato Yahoo Finance: puntos reemplazados por guiones)
 TICKERS_SP500_BASE = [
-    "AAPL", "ABBV", "ABT", "ADI", "AMAT", "AMD", "AMGN", "AMZN", "ANET", "RACE",
+    "AAPL", "ABBV", "ABT", "ADI", "AMAT", "AMD", "AMGN", "AMZN", "ANET", "APH",
     "AVGO", "AXP", "BAC", "BLK", "BRK-B", "C", "CAT", "COP", "COST", "CRWD",
     "CSCO", "CVX", "DELL", "DIS", "GE", "GEV", "GILD", "GOOGL", "GS", "HD",
     "IBM", "INTC", "JNJ", "JPM", "KLAC", "KO", "LIN", "LLY", "LRCX", "MA",
@@ -119,12 +119,12 @@ def extraer_cierres(df_download: pd.DataFrame, ticker: str, total_tickers: int) 
 def obtener_credenciales_telegram() -> tuple[str, str]:
     token = (
         os.getenv("TELEGRAM_BOT_TOKEN")
-        or os.getenv("TELEGRAM_BOT_TOKEN")
+        or os.getenv("TELEGRAM_TOKEN")
         or ""
     ).strip()
     chat_id = (
         os.getenv("TELEGRAM_CHAT_ID")
-        or os.getenv("TELEGRAM_CHAT_ID")
+        or os.getenv("TELEGRAM_CHANNEL_ID")
         or ""
     ).strip()
     return token, chat_id
@@ -134,7 +134,7 @@ def enviar_telegram(mensaje: str, max_reintentos: int = 3) -> bool:
     token, chat_id = obtener_credenciales_telegram()
 
     if not token or not chat_id:
-        print("Aviso: token o chat_id de Telegram no configurados. Mensaje no enviado.")
+        print("Aviso: TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID no configurados. Mensaje no enviado.")
         print(mensaje)
         return False
 
@@ -222,8 +222,18 @@ def evaluar_ticker(cierres: pd.Series, en_posicion: bool) -> tuple[str | None, d
     return None, info
 
 
+def configurar_cache_yfinance() -> None:
+    try:
+        tz_cache_dir = "/tmp/yf_tz_cache"
+        os.makedirs(tz_cache_dir, exist_ok=True)
+        yf.set_tz_cache_location(tz_cache_dir)
+    except Exception:
+        pass
+
+
 def main() -> None:
     inicio = time.time()
+    configurar_cache_yfinance()
     tickers = obtener_tickers()
     estado = cargar_estado(STATE_FILE)
 
@@ -241,7 +251,7 @@ def main() -> None:
                 group_by="column",
                 auto_adjust=True,
                 progress=False,
-                threads=True,
+                threads=False,
             )
         except Exception as exc:
             print(f"Error descargando lote {i // batch_size + 1}: {exc}")
@@ -261,6 +271,9 @@ def main() -> None:
             elif senal == "EXIT":
                 estado[ticker] = False
                 salidas.append((ticker, info))
+
+        if i + batch_size < len(tickers):
+            time.sleep(1)
 
     guardar_estado(estado, STATE_FILE)
 
