@@ -1,253 +1,251 @@
 import json
 import os
 import time
-import requests
+from datetime import datetime, timezone
+
 import numpy as np
 import pandas as pd
+import requests
 import yfinance as yf
 
-# ================= CONFIGURACIÓN =================
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "TU_TOKEN_DE_BOTFATHER")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "TU_CHAT_ID")
-
-INDICES_EXTRA = ["^GSPC", "^IXIC", "^NDX", "^DJI", "SPY", "QQQ"]
 STATE_FILE = "estado_posiciones.json"
-TICKERS_CACHE_FILE = "tickers_cache.json"
-BATCH_SIZE = 50
-MAX_TELEGRAM_CHARS = 3900
-# =================================================
+TICKERS_FILE = "tickers_usa.json"
+
+# Lista base verificada (formato Yahoo Finance: puntos reemplazados por guiones)
+TICKERS_SP500_BASE = [
+    "AAPL", "ABBV", "ABT", "ADI", "AMAT", "AMD", "AMGN", "AMZN", "ANET", "APH",
+    "AVGO", "AXP", "BAC", "BLK", "BRK-B", "C", "CAT", "COP", "COST", "CRWD",
+    "CSCO", "CVX", "DELL", "DIS", "GE", "GEV", "GILD", "GOOGL", "GS", "HD",
+    "IBM", "INTC", "JNJ", "JPM", "KLAC", "KO", "LIN", "LLY", "LRCX", "MA",
+    "MCD", "META", "MRK", "MS", "MSFT", "MU", "NEE", "NFLX", "NVDA", "ORCL",
+    "PANW", "PEP", "PG", "PLTR", "PM", "QCOM", "RTX", "T", "TMO", "TSLA",
+    "TXN", "UNH", "UNP", "V", "VZ", "WELL", "WFC", "WMT", "XOM",
+]
 
 
-def enviar_telegram(mensaje: str):
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    # Dividir mensajes largos para respetar el límite de Telegram (~4096 caracteres)
-    partes = [
-        mensaje[i : i + MAX_TELEGRAM_CHARS]
-        for i in range(0, len(mensaje), MAX_TELEGRAM_CHARS)
-    ]
-    for parte in partes:
-        payload = {
-            "chat_id": TELEGRAM_CHAT_ID,
-            "text": parte,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-        }
+def normalizar_ticker(ticker: str) -> str:
+    return str(ticker).strip().upper().replace(".", "-").replace("/", "-")
+
+
+def obtener_tickers() -> list[str]:
+    tickers = {normalizar_ticker(t) for t in TICKERS_SP500_BASE if str(t).strip()}
+
+    if os.path.exists(TICKERS_FILE):
         try:
-            r = requests.post(url, json=payload, timeout=15)
-            r.raise_for_status()
-            time.sleep(0.3)
-        except Exception as e:
-            print(f"Error enviando mensaje a Telegram: {e}")
+            with open(TICKERS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list) and data:
+                tickers = {normalizar_ticker(t) for t in data if str(t).strip()}
+                print(f"Tickers cargados desde {TICKERS_FILE}: {len(tickers)}")
+                return sorted(tickers)
+        except Exception as exc:
+            print(f"Aviso leyendo {TICKERS_FILE} ({exc}). Usando lista base.")
 
-
-def _fetch_html(url: str) -> str:
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        )
-    }
-    resp = requests.get(url, headers=headers, timeout=20)
-    resp.raise_for_status()
-    return resp.text
-
-
-def obtener_sp500_tickers() -> list[str]:
-    html = _fetch_html("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies")
-    tables = pd.read_html(html)
-    df = tables[0]
-    col = "Symbol" if "Symbol" in df.columns else df.columns[0]
-    return [str(t).strip().replace(".", "-") for t in df[col].dropna().tolist()]
-
-
-def obtener_nasdaq100_tickers() -> list[str]:
-    html = _fetch_html("https://en.wikipedia.org/wiki/Nasdaq-100")
-    tables = pd.read_html(html)
-    for df in tables:
-        cols = [str(c) for c in df.columns]
-        for candidate in ("Ticker", "Symbol"):
-            if candidate in cols:
-                return [
-                    str(t).strip().replace(".", "-")
-                    for t in df[candidate].dropna().tolist()
-                ]
-    raise ValueError("No se encontró la tabla de constituyentes del Nasdaq 100.")
-
-
-def cargar_universo_tickers() -> list[str]:
-    tickers = set()
-    try:
-        sp500 = obtener_sp500_tickers()
-        nasdaq100 = obtener_nasdaq100_tickers()
-        tickers.update(sp500)
-        tickers.update(nasdaq100)
-        with open(TICKERS_CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump(sorted(tickers), f, indent=2)
-        print(f"Universo cargado online: {len(tickers)} acciones únicas.")
-    except Exception as e:
-        print(f"Aviso: no se pudo actualizar el listado online ({e}).")
-        if os.path.exists(TICKERS_CACHE_FILE):
-            with open(TICKERS_CACHE_FILE, "r", encoding="utf-8") as f:
-                tickers.update(json.load(f))
-            print(f"Usando caché local: {len(tickers)} acciones.")
-        else:
-            raise RuntimeError("Sin listado online ni caché local de tickers.")
-
-    # Mantener índices/ETFs de referencia fuera o dentro según prefieras
+    print(f"Usando lista base incrustada: {len(tickers)} tickers.")
     return sorted(tickers)
 
 
+def cargar_estado(path: str = STATE_FILE) -> dict[str, bool]:
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            return {}
+        return {normalizar_ticker(k): bool(v) for k, v in raw.items()}
+    except Exception as exc:
+        print(f"Aviso cargando {path} ({exc}). Iniciando estado vacío.")
+        return {}
+
+
+def guardar_estado(estado: dict[str, bool], path: str = STATE_FILE) -> None:
+    ordenado = {k: bool(estado[k]) for k in sorted(estado.keys())}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(ordenado, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+
+
 def wma(series: pd.Series, period: int) -> pd.Series:
-    weights = np.arange(1, period + 1)
-    return series.rolling(period).apply(
-        lambda x: np.dot(x, weights) / weights.sum(), raw=True
-    )
+    weights = np.arange(1, period + 1, dtype=float)
+    denom = weights.sum()
+
+    def _calc(values: np.ndarray) -> float:
+        return float(np.dot(values, weights) / denom)
+
+    return series.rolling(period, min_periods=period).apply(_calc, raw=True)
 
 
-def hma(series: pd.Series, period: int = 100) -> pd.Series:
-    half_length = int(period / 2)
-    sqrt_length = int(np.sqrt(period))
-    raw_hma = 2 * wma(series, half_length) - wma(series, period)
-    return wma(raw_hma, sqrt_length)
+def hma(series: pd.Series, period: int) -> pd.Series:
+    half_len = max(1, period // 2)
+    sqrt_len = max(1, int(round(np.sqrt(period))))
+    wma_half = wma(series, half_len)
+    wma_full = wma(series, period)
+    diff = 2.0 * wma_half - wma_full
+    return wma(diff, sqrt_len)
 
 
-def cargar_estado() -> dict:
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {}
+def extraer_cierres(df_download: pd.DataFrame, ticker: str, total_tickers: int) -> pd.Series | None:
+    if df_download is None or df_download.empty:
+        return None
+
+    try:
+        if total_tickers == 1:
+            if "Close" in df_download.columns:
+                serie = df_download["Close"]
+            else:
+                return None
+        else:
+            if isinstance(df_download.columns, pd.MultiIndex):
+                level_0 = df_download.columns.get_level_values(0)
+                level_1 = df_download.columns.get_level_values(1)
+                if "Close" in level_0 and ticker in level_1:
+                    serie = df_download["Close"][ticker]
+                elif ticker in level_0 and "Close" in df_download[ticker].columns:
+                    serie = df_download[ticker]["Close"]
+                else:
+                    return None
+            else:
+                return None
+
+        if isinstance(serie, pd.DataFrame):
+            serie = serie.iloc[:, 0]
+        serie = pd.to_numeric(serie, errors="coerce").dropna()
+        return serie if not serie.empty else None
+    except Exception:
+        return None
 
 
-def guardar_estado(estado: dict):
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(estado, f, indent=2, sort_keys=True)
+def enviar_telegram(mensaje: str) -> None:
+    token = os.getenv("TELEGRAM_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
+    if not token or not chat_id:
+        print("Aviso: TELEGRAM_TOKEN o TELEGRAM_CHAT_ID no configurados. Mensaje no enviado.")
+        print(mensaje)
+        return
 
-def chunks(lst: list[str], size: int):
-    for i in range(0, len(lst), size):
-        yield lst[i : i + size]
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    max_len = 3900
+    chunks = [mensaje[i : i + max_len] for i in range(0, len(mensaje), max_len)]
 
-
-def extraer_df_ticker(data: pd.DataFrame, ticker: str) -> pd.DataFrame:
-    if data.empty:
-        return pd.DataFrame()
-    if isinstance(data.columns, pd.MultiIndex):
-        lvl0 = data.columns.get_level_values(0)
-        lvl1 = data.columns.get_level_values(1)
-        if ticker in lvl0:
-            return data[ticker].dropna(how="all")
-        if ticker in lvl1:
-            return data.xs(ticker, axis=1, level=1).dropna(how="all")
-        return pd.DataFrame()
-    return data.dropna(how="all")
-
-
-def analizar_mercado():
-    estado = cargar_estado()
-    acciones = cargar_universo_tickers()
-    todos_tickers = acciones + [t for t in INDICES_EXTRA if t not in acciones]
-
-    alertas_compra = []
-    alertas_venta = []
-    procesados = 0
-
-    for lote in chunks(todos_tickers, BATCH_SIZE):
+    for idx, chunk in enumerate(chunks, start=1):
+        payload = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "disable_web_page_preview": True,
+        }
         try:
-            data = yf.download(
+            resp = requests.post(url, json=payload, timeout=20)
+            if resp.status_code != 200:
+                print(f"Error Telegram (parte {idx}): {resp.status_code} {resp.text}")
+        except Exception as exc:
+            print(f"Excepción enviando a Telegram (parte {idx}): {exc}")
+
+
+def evaluar_ticker(cierres: pd.Series, en_posicion: bool) -> tuple[str | None, dict[str, float]]:
+    min_bars = 220
+    if len(cierres) < min_bars:
+        return None, {}
+
+    sma200 = cierres.rolling(200, min_periods=200).mean()
+    hma100 = hma(cierres, 100)
+
+    c_last = float(cierres.iloc[-1])
+    c_prev = float(cierres.iloc[-2])
+    sma_last = float(sma200.iloc[-1])
+    sma_prev = float(sma200.iloc[-2])
+    hma_last = float(hma100.iloc[-1])
+
+    if any(np.isnan(x) for x in (c_last, c_prev, sma_last, sma_prev, hma_last)):
+        return None, {}
+
+    info = {
+        "close": c_last,
+        "hma100": hma_last,
+        "sma200": sma_last,
+    }
+
+    if not en_posicion:
+        if c_last > hma_last and c_last > sma_last:
+            return "ENTRY", info
+    else:
+        if c_last < sma_last and c_prev < sma_prev:
+            return "EXIT", info
+
+    return None, info
+
+
+def main() -> None:
+    inicio = time.time()
+    tickers = obtener_tickers()
+    estado = cargar_estado(STATE_FILE)
+
+    entradas: list[tuple[str, dict[str, float]]] = []
+    salidas: list[tuple[str, dict[str, float]]] = []
+
+    batch_size = 50
+    for i in range(0, len(tickers), batch_size):
+        lote = tickers[i : i + batch_size]
+        try:
+            df = yf.download(
                 tickers=lote,
                 period="2y",
                 interval="1d",
-                group_by="ticker",
+                group_by="column",
                 auto_adjust=True,
-                threads=True,
                 progress=False,
+                threads=True,
             )
-        except Exception as e:
-            print(f"Error descargando lote {lote[:3]}...: {e}")
+        except Exception as exc:
+            print(f"Error descargando lote {i // batch_size + 1}: {exc}")
             continue
 
         for ticker in lote:
-            try:
-                df = extraer_df_ticker(data, ticker)
-                if df.empty or "Close" not in df.columns:
-                    continue
+            cierres = extraer_cierres(df, ticker, len(lote))
+            if cierres is None:
+                continue
 
-                close = df["Close"].dropna()
-                if len(close) < 220:
-                    continue
+            en_pos = estado.get(ticker, False)
+            senal, info = evaluar_ticker(cierres, en_pos)
 
-                sma200 = close.rolling(window=200).mean()
-                hma100 = hma(close, 100)
+            if senal == "ENTRY":
+                estado[ticker] = True
+                entradas.append((ticker, info))
+            elif senal == "EXIT":
+                estado[ticker] = False
+                salidas.append((ticker, info))
 
-                fecha = close.index[-1].strftime("%Y-%m-%d")
-                close_hoy = float(close.iloc[-1])
-                close_ayer = float(close.iloc[-2])
-                sma200_hoy = float(sma200.iloc[-1])
-                sma200_ayer = float(sma200.iloc[-2])
-                hma100_hoy = float(hma100.iloc[-1])
+    guardar_estado(estado, STATE_FILE)
 
-                if any(
-                    np.isnan(v)
-                    for v in (
-                        close_hoy,
-                        close_ayer,
-                        sma200_hoy,
-                        sma200_ayer,
-                        hma100_hoy,
-                    )
-                ):
-                    continue
+    ahora = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    duracion = round(time.time() - inicio, 1)
 
-                en_posicion = bool(estado.get(ticker, False))
-
-                # Compra: sin posición y cierre > HMA 100 y > SMA 200
-                if not en_posicion and close_hoy > hma100_hoy and close_hoy > sma200_hoy:
-                    estado[ticker] = True
-                    alertas_compra.append(
-                        f"<b>{ticker}</b> ({fecha}): <code>{close_hoy:.2f}</code> "
-                        f"| HMA100 {hma100_hoy:.2f} | SMA200 {sma200_hoy:.2f}"
-                    )
-
-                # Venta: en posición y 2 cierres consecutivos < SMA 200
-                elif en_posicion and close_ayer < sma200_ayer and close_hoy < sma200_hoy:
-                    estado[ticker] = False
-                    alertas_venta.append(
-                        f"<b>{ticker}</b> ({fecha}): <code>{close_hoy:.2f}</code> "
-                        f"| Ayer {close_ayer:.2f} &lt; SMA200 {sma200_hoy:.2f}"
-                    )
-
-                procesados += 1
-            except Exception as e:
-                print(f"[{ticker}] Error: {e}")
-
-        time.sleep(1.0)
-
-    guardar_estado(estado)
-    print(
-        f"Revisados: {procesados} | Compras: {len(alertas_compra)} | Ventas: {len(alertas_venta)}"
-    )
-
-    if alertas_compra or alertas_venta:
-        cabecera = (
-            f"📊 <b>ALERTAS 1D (S&amp;P 500 + NASDAQ 100)</b>\n"
-            f"Activos evaluados: {procesados}\n\n"
-        )
-        cuerpo = ""
-        if alertas_compra:
-            cuerpo += (
-                f"🟢 <b>COMPRAS ({len(alertas_compra)})</b> — <i>Ejecutar próxima apertura</i>:\n"
-                + "\n".join(alertas_compra)
-                + "\n\n"
-            )
-        if alertas_venta:
-            cuerpo += (
-                f"🔴 <b>VENTAS ({len(alertas_venta)})</b> — <i>Cerrar próxima apertura</i>:\n"
-                + "\n".join(alertas_venta)
-            )
-        enviar_telegram(cabecera + cuerpo)
+    if entradas or salidas:
+        lineas = [f"📊 Alertas Stocks 1D ({ahora})", ""]
+        if entradas:
+            lineas.append("🟢 ENTRADAS (Close > HMA100 & SMA200):")
+            for t, d in entradas:
+                lineas.append(
+                    f"• {t}: C={d['close']:.2f} | HMA100={d['hma100']:.2f} | SMA200={d['sma200']:.2f}"
+                )
+            lineas.append("")
+        if salidas:
+            lineas.append("🔴 SALIDAS (2 cierres < SMA200):")
+            for t, d in salidas:
+                lineas.append(
+                    f"• {t}: C={d['close']:.2f} | SMA200={d['sma200']:.2f}"
+                )
+        enviar_telegram("\n".join(lineas).strip())
     else:
-        print("Sin señales nuevas hoy.")
+        print(f"Sin señales nuevas en {len(tickers)} tickers ({duracion}s).")
+
+    print(
+        f"Resumen -> Tickers: {len(tickers)} | Entradas: {len(entradas)} | "
+        f"Salidas: {len(salidas)} | Posiciones activas: {sum(1 for v in estado.values() if v)} | "
+        f"Tiempo: {duracion}s"
+    )
 
 
 if __name__ == "__main__":
-    analizar_mercado()
+    main()
