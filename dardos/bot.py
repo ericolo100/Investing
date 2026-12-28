@@ -6,8 +6,8 @@ import requests
 import valoracion
 import darts_api
 
-API = "https://api.oddspapi.io/v4"
-KEY = os.environ.get("ODDSPAPI_KEY", "")
+API = "https://darts.sportmicro.com"
+KEY = os.environ.get("SPORTMICRO_API_KEY", "")
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 
@@ -32,7 +32,7 @@ def catalogo():
 
 
 def convertir(datos, cat):
-    """Respuesta de OddsPapi -> {casa: [{name, odds}]}"""
+    """Respuesta de Sport Micro -> {casa: [{name, odds}]}"""
     lados = {"1": "home", "2": "away", "over": "over", "under": "under"}
     res = {}
     for casa, libro in (datos or {}).get("bookmakerOdds", {}).items():
