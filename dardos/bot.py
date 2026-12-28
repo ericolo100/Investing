@@ -1,53 +1,78 @@
-"""Bot de avisos de valor en dardos (pre-partido). Uso: python bot.py [--mercados]"""
+"""Bot de avisos de valor en dardos (pre-partido). Cuotas: SportMicro. Estadísticas: Darts API.
+
+Uso: python bot.py [--prueba | --partidos | --mercados | --crudo ID_PARTIDO]
+"""
 import datetime as dt
 import json, math, os, sys, time
 from functools import lru_cache
 import requests
+
+# darts_api.py lee DARTS_API_KEY: se admite también el nombre del secreto
+if not os.environ.get("DARTS_API_KEY") and os.environ.get("DARTS_API"):
+    os.environ["DARTS_API_KEY"] = os.environ["DARTS_API"]
+
 import valoracion
 import darts_api
 
 API = "https://darts.sportmicro.com"
-KEY = os.environ.get("SPORTMICRO_API_KEY", "")
+KEY = os.environ.get("SPORTMICRO_API_KEY") or os.environ.get("SPORTS_MICRO_API", "")
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 
-def api(ruta, **params):
-    time.sleep(2)  # la API exige una pausa entre llamadas
-    r = requests.get(f"{API}/{ruta}", params={"apiKey": KEY, **params}, timeout=60)
-    if r.status_code == 404:  # sin datos en ese periodo
+# ---------- SportMicro ----------
+def api(ruta, params):
+    """GET a SportMicro. params: lista de pares, para poder repetir un filtro."""
+    time.sleep(1)
+    r = requests.get(f"{API}/{ruta}", params=params,
+                     headers={"Authorization": f"Bearer {KEY}"}, timeout=60)
+    if r.status_code == 404:  # sin datos
         return []
-    if not r.ok:  # sin imprimir la URL, que lleva la clave
-        raise RuntimeError(f"API {ruta}: HTTP {r.status_code} {r.text[:150]}")
+    if not r.ok:
+        raise RuntimeError(f"SportMicro {ruta}: HTTP {r.status_code} {r.text[:150]}")
     return r.json()
 
 
-def catalogo():
-    """Mercados de dardos (sportId 19); se descarga una vez."""
-    if not os.path.exists("mercados.json"):
-        datos = api("markets", sportId=19)
-        with open("mercados.json", "w") as f: json.dump(datos, f)
-    with open("mercados.json") as f:
-        return {str(m["marketId"]): m for m in json.load(f) if m["sportId"] == 19}
+def proximos_partidos(dias=3):
+    """[{id, home, away, date}] de los próximos días, ordenados por hora."""
+    ahora = dt.datetime.now(dt.timezone.utc)
+    iso = "%Y-%m-%dT%H:%M:%SZ"
+    filas, offset = [], 0
+    while True:
+        pagina = api("matches", [
+            ("start_time", f"gte.{ahora.strftime(iso)}"),
+            ("start_time", f"lt.{(ahora + dt.timedelta(days=dias)).strftime(iso)}"),
+            ("order", "start_time.asc"), ("offset", offset), ("limit", 50)])
+        filas += pagina
+        if len(pagina) < 50:
+            break
+        offset += 50
+    res = []
+    for m in filas:
+        local, visit = m.get("home_team_name"), m.get("away_team_name")
+        if not local or not visit:  # nombres de campo sin confirmar
+            raise RuntimeError(f"Campos inesperados en matches: {sorted(m)}")
+        res.append({"id": m["id"], "home": local, "away": visit, "date": m["start_time"]})
+    return res
 
 
-def convertir(datos, cat):
-    """Respuesta de Sport Micro -> {casa: [{name, odds}]}"""
-    lados = {"1": "home", "2": "away", "over": "over", "under": "under"}
+def cuotas_ganador(match_id):
+    """{bookmaker_id: [{name: "Ganador", odds: [{hdp, home, away}]}]}"""
+    filas = api("odds/full-time-results",
+                [("match_id", f"eq.{match_id}"), ("is_live", "eq.false")])
+    periodos = [p for f in filas for p in (f.get("periods") or [])]
+    elegido = os.environ.get("SPORTMICRO_PERIODO")
+    if elegido:
+        periodos = [p for p in periodos if p.get("period_type") == elegido]
+    elif len(periodos) > 1:
+        tipos = [p.get("period_type") for p in periodos]
+        raise RuntimeError(f"Varios periodos {tipos}: define SPORTMICRO_PERIODO")
     res = {}
-    for casa, libro in (datos or {}).get("bookmakerOdds", {}).items():
-        for mid, mercado in (libro.get("markets") or {}).items():
-            info = cat.get(mid)
-            if not info:
-                continue
-            nombres = {str(o["outcomeId"]): o["outcomeName"].lower() for o in info["outcomes"]}
-            cuotas = {"hdp": info.get("handicap", 0)}
-            for oid, salida in mercado["outcomes"].items():
-                precio = salida.get("players", {}).get("0", {})
-                lado = lados.get(nombres.get(oid, ""))
-                if lado and precio.get("price") and precio.get("active") is not False:
-                    cuotas[lado] = precio["price"]
-            res.setdefault(casa, []).append({"name": info["marketName"], "odds": [cuotas]})
+    for p in periodos:
+        for o in p.get("odds") or []:
+            if o.get("home") and o.get("away"):
+                res[str(o["bookmaker_id"])] = [{"name": "Ganador", "odds": [
+                    {"hdp": 0, "home": o["home"], "away": o["away"]}]}]
     return res
 
 
@@ -163,14 +188,19 @@ def analizar(ev, datos, cfg):
         print(f"Sin formato en partidos.json: {nombre}")
         return []
     casas = datos.get("bookmakers", {})
-    apuesta = lineas(casas.get(cfg["casa"], []), cfg["mercados"])
-    ref = lineas(casas.get(cfg["referencia"], []), cfg["mercados"])
+    nombres = {**cfg.get("mercados", {}), "Ganador": "ml"}
+    apuesta = lineas(casas.get(str(cfg["casa"]), []), nombres)
+    ref = lineas(casas.get(str(cfg["referencia"]), []), nombres)
+    if not apuesta:
+        print(f'{nombre}: sin cuotas de la casa {cfg["casa"]} (disponibles: {sorted(casas)})')
+        return []
     sets, legs, hold = partido["sets"], partido["legs"], cfg["hold"]
     p_local = partido.get("prob_local")  # tu propia estimación (opcional)
     p_mercado = p_local
     if p_mercado is None and ("ml", 0.0) in ref:
         p_mercado = sin_margen(ref[("ml", 0.0)])["home"]
     if p_mercado is None:
+        print(f'{nombre}: sin cuotas de referencia (disponibles: {sorted(casas)})')
         return []
     estimaciones = [valoracion.probabilidad(cfg["elo"], ev["home"], ev["away"])]
     if os.environ.get("DARTS_API_KEY") and cfg.get("con_estadisticas", True):
@@ -201,7 +231,7 @@ def analizar(ev, datos, cfg):
         for lado, cuota in cuotas.items():
             entera = tipo != "ml" and linea == int(linea)
             if (tipo, linea) in ref and "prob_local" not in partido and p_stats is None and not entera:
-                p, nula, fuente = sin_margen(ref[(tipo, linea)])[lado], 0.0, cfg["referencia"]
+                p, nula, fuente = sin_margen(ref[(tipo, linea)])[lado], 0.0, f'casa {cfg["referencia"]}'
             else:
                 p, nula = prob_modelo(dist, tipo, lado, linea)
                 fuente = "modelo"
@@ -213,7 +243,7 @@ def analizar(ev, datos, cfg):
                 superior = p_stats if lado == "home" else 1 - p_stats
             if cfg["exigir_superioridad"] and superior is not None and superior < 0.60:
                 continue
-            kelly = ev_esp / ((cuota - 1))
+            kelly = ev_esp / (cuota - 1)
             stake = min(kelly * cfg["fraccion_kelly"], cfg["stake_max"])
             l = -linea if lado == "away" and tipo.startswith("hcp") else linea
             quien = {"home": ev["home"], "away": ev["away"],
@@ -228,19 +258,40 @@ def analizar(ev, datos, cfg):
                             f"{ev['home']} {p_mercado:.0%} según mercado)")
             avisos.append((clave, cuota,
                 f"🎯 {nombre}\n{ev.get('date', '')} (UTC)\n{tipo}: {quien}{detalle}\n"
-                f"Cuota {cfg['casa']}: {cuota:.2f} | justa: {(1 - nula) / p:.2f}\n"
+                f"Cuota casa {cfg['casa']}: {cuota:.2f} | justa: {(1 - nula) / p:.2f}\n"
                 f"Valor estimado: {ev_esp:+.1%} ({fuente})\nStake orientativo: {stake:.1%} del bank{analisis}"))
     return avisos
 
 
 def main():
-    """Una pasada y termina: prográmalo una vez al día. --prueba / --partidos / --mercados para configurar."""
+    """Una pasada y termina: prográmalo una vez al día."""
     if "--prueba" in sys.argv:
         telegram("✅ El bot de dardos está conectado a Telegram")
         print("Mensaje de prueba enviado")
         return
     if not KEY:
-        sys.exit("Falta el secreto ODDSPAPI_KEY")
+        sys.exit("Falta SPORTMICRO_API_KEY (secreto SPORTS_MICRO_API)")
+    if "--crudo" in sys.argv:  # respuesta sin tratar, para revisar los campos
+        partido = sys.argv[sys.argv.index("--crudo") + 1]
+        for mercado in ("full-time-results", "asian-handicaps", "over-under"):
+            print(f"== {mercado}")
+            print(json.dumps(api(f"odds/{mercado}", [("match_id", f"eq.{partido}"),
+                                                    ("is_live", "eq.false")]), indent=2))
+        return
+    eventos = proximos_partidos()
+    if "--partidos" in sys.argv:
+        for e in eventos: print(f'{e["id"]}  {e["date"]}  {e["home"]} vs {e["away"]}')
+        return
+    if "--mercados" in sys.argv:
+        for e in eventos[:5]:  # prueba varios: no todos tienen cuotas
+            casas = cuotas_ganador(e["id"])
+            print(e["id"], f'{e["home"]} vs {e["away"]}', "" if casas else "(sin cuotas)")
+            for casa, ms in casas.items():
+                print("  casa", casa, ms[0]["odds"][0])
+            if casas:
+                return
+        return
+
     with open("partidos.json", encoding="utf-8") as f: cfg = json.load(f)
     enviados = {}
     if os.path.exists("enviados.json"):
@@ -251,30 +302,12 @@ def main():
         except Exception as e:
             print("DARTS API:", e if isinstance(e, RuntimeError) else type(e).__name__)
     cfg["elo"] = valoracion.cargar()
-    cat = catalogo()
-    ahora = dt.datetime.now(dt.timezone.utc)
-    iso = "%Y-%m-%dT%H:%M:%SZ"
-    lista = api("fixtures", sportId=19, statusId=0, hasOdds="true",
-                **{"from": ahora.strftime(iso), "to": (ahora + dt.timedelta(days=3)).strftime(iso)})
-    eventos = [{"id": f["fixtureId"], "home": f["participant1Name"],
-                "away": f["participant2Name"], "date": f["startTime"]}
-               for f in sorted(lista, key=lambda f: f["startTime"])]
-    if "--partidos" in sys.argv:
-        for e in eventos: print(f'{e["date"]}  {e["home"]} vs {e["away"]}')
-        return
-    ver = "--mercados" in sys.argv
-    if not ver:  # no gastamos llamadas en partidos sin formato anotado
-        eventos = [e for e in eventos if f'{e["home"]} vs {e["away"]}' in cfg["partidos"]]
-    for ev in eventos[:1 if ver else cfg["max_eventos"]]:
+    # no gastamos llamadas en partidos sin formato anotado
+    eventos = [e for e in eventos if f'{e["home"]} vs {e["away"]}' in cfg["partidos"]]
+    print(f"Partidos a analizar: {len(eventos)}")
+    for ev in eventos[:cfg["max_eventos"]]:
         try:
-            datos = api("odds", fixtureId=ev["id"],
-                        bookmakers=f'{cfg["casa"]},{cfg["referencia"]}')
-            casas = convertir(datos, cat)
-            if ver:
-                print(f'{ev["home"]} vs {ev["away"]}')
-                for casa, ms in casas.items():
-                    for m in ms: print(" ", casa, m["name"], m["odds"][0])
-                return
+            casas = cuotas_ganador(ev["id"])
             for clave, cuota, texto in analizar(ev, {"bookmakers": casas}, cfg):
                 if clave in enviados and cuota < enviados[clave] * 1.05:
                     continue
