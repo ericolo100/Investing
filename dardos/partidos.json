@@ -17,5 +17,5 @@
   "peso_jugadores": 0.3,
   "exigir_datos": false,
   "exigir_superioridad": false,
-  "con_estadisticas": false
+  "con_estadisticas": true
 }
