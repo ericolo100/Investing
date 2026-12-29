@@ -1,4 +1,4 @@
-"""Bot de avisos de valor en dardos (pre-partido). Cuotas: OddsSocket. Jugadores: Darts API.
+"""Bot de avisos de valor en dardos (pre-partido). Cuotas: PulseScore. Jugadores: Darts API.
 
 Uso: python bot.py [--prueba | --partidos | --mercados]
 """
@@ -14,40 +14,60 @@ if not os.environ.get("DARTS_API_KEY") and os.environ.get("DARTS_API"):
 import valoracion
 import darts_api
 
-ODDS_API = "https://api.oddssocket.com"
-ODDS_KEY = os.environ.get("ODDSSOCKET_API_KEY", "")
+ODDS_API = "https://api.pulsescore.net/api"
+ODDS_KEY = os.environ.get("PULSESCORE_API_KEY", "")
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 
-# ---------- OddsSocket ----------
+# ---------- PulseScore ----------
 def eventos_de(casa):
     """Partidos de dardos (sin empezar) de una casa, con sus mercados."""
-    params = {"book": casa, "sport": "darts", "live": "false", "limit": 200}
-    res = []
-    while True:
-        time.sleep(1.1)  # el plan gratis admite 1 petición por segundo
-        r = requests.get(f"{ODDS_API}/v1/odds", params=params,
-                         headers={"x-api-key": ODDS_KEY}, timeout=60)
+    base = f"{ODDS_API}/v3/bet365" if casa == "bet365" else f"{ODDS_API}/{casa}"
+    res, pagina = [], 1
+    while pagina <= 5:  # tope para no gastar el cupo mensual
+        time.sleep(1.1)  # plan gratis: 1 petición por segundo
+        r = requests.get(f"{base}/darts/events", params={"page": pagina, "limit": 30},
+                         headers={"X-Secret": ODDS_KEY}, timeout=60)
         if not r.ok:
-            raise RuntimeError(f"OddsSocket {casa}: HTTP {r.status_code} {r.text[:200]}")
+            raise RuntimeError(f"PulseScore {casa}: HTTP {r.status_code} {r.text[:200]}")
         datos = r.json()
         res += datos.get("events", [])
-        if not datos.get("next_cursor"):
-            return res
-        params["cursor"] = datos["next_cursor"]
+        if not datos.get("hasNextPage"):
+            break
+        pagina += 1
+    return res
+
+
+def mercados(evento, claves):
+    """Selecciones activas de los mercados de partido completo con esas claves."""
+    for m in evento.get("markets", []):
+        if (m.get("canonicalMarket") in claves and m.get("period") == "FULL_TIME"
+                and m.get("isActive", True)):
+            yield {x.get("canonicalOutcome"): x for x in m.get("selections", [])
+                   if x.get("isActive", True) and (x.get("odds") or 0) > 1}
 
 
 def cuotas_ganador(evento):
     """{"home": cuota, "away": cuota} del mercado de ganador, o {}."""
-    for m in evento.get("markets", []):
-        if (str(m.get("type", "")).startswith("moneyline")
-                and m.get("period", "game") in ("game", "match")
-                and m.get("active", True)):
-            c = {x.get("outcome"): x.get("odds") for x in m.get("selections", [])}
-            if set(c) == {"home", "away"} and all(v and v > 1 for v in c.values()):
-                return c
+    for c in mercados(evento, ("MATCH_RESULT", "DRAW_NO_BET")):
+        if set(c) == {"HOME", "AWAY"}:
+            return {"home": c["HOME"]["odds"], "away": c["AWAY"]["odds"]}
     return {}
+
+
+def cuotas_lineas(evento):
+    """Hándicap y total de sets: {(tipo, linea): {lado: cuota}}."""
+    res = {}
+    for c in mercados(evento, ("SET_HANDICAP",)):
+        if set(c) == {"HOME", "AWAY"} and c["HOME"].get("line") is not None:
+            res[("hcp_sets", float(c["HOME"]["line"]))] = {
+                "home": c["HOME"]["odds"], "away": c["AWAY"]["odds"]}
+    for c in mercados(evento, ("TOTAL_SETS",)):
+        if set(c) == {"OVER", "UNDER"} and c["OVER"].get("line") is not None:
+            res[("total_sets", float(c["OVER"]["line"]))] = {
+                "over": c["OVER"]["odds"], "under": c["UNDER"]["odds"]}
+    return res
 
 
 def clave_partido(local, visit):
@@ -163,13 +183,15 @@ def buscar_formato(local, visit, cfg):
     return {}, False
 
 
-def analizar(ev, ml, ref, cfg):
+def analizar(ev, ml, ref, cfg, automaticas):
     """ml = cuotas de tu casa; ref = cuotas de la casa de referencia (puede ser {})."""
     nombre = f'{ev["home"]} vs {ev["away"]}'
     partido, al_reves = buscar_formato(ev["home"], ev["away"], cfg)
     apuesta = {("ml", 0.0): ml}
     # hándicaps y totales solo si se ha indicado el formato del partido
+    partido = {**cfg.get("formato_por_defecto", {}), **partido}
     if "sets" in partido and "legs" in partido:
+        apuesta.update(automaticas)
         apuesta.update(extras(partido, al_reves))
     # para el ganador el formato no influye: se usa uno cualquiera
     sets, legs, hold = partido.get("sets", 1), partido.get("legs", 6), cfg["hold"]
@@ -242,9 +264,9 @@ def main():
         print("Mensaje de prueba enviado")
         return
     if not ODDS_KEY:
-        sys.exit("Falta el secreto ODDSSOCKET_API_KEY")
+        sys.exit("Falta el secreto PULSESCORE_API_KEY")
     with open("partidos.json", encoding="utf-8") as f: cfg = json.load(f)
-    casa = cfg.get("casa") if isinstance(cfg.get("casa"), str) else "bet365"
+    casa = cfg.get("casa") if isinstance(cfg.get("casa"), str) else "bwin"
     referencia = cfg.get("referencia") if isinstance(cfg.get("referencia"), str) else ""
     eventos = eventos_de(casa)
     print(f"{casa}: {len(eventos)} partidos de dardos")
@@ -252,8 +274,13 @@ def main():
         for e in eventos:
             print(f'{e.get("home")} vs {e.get("away")}', cuotas_ganador(e) or "(sin ganador)")
         return
-    if "--mercados" in sys.argv:  # respuesta sin tratar, para revisar los campos
-        print(json.dumps(eventos[:2], indent=2)[:6000])
+    if "--mercados" in sys.argv:  # nombres de mercado, para revisar los hándicaps
+        for e in eventos[:3]:
+            print(f'\n{e.get("home")} vs {e.get("away")}')
+            for m in e.get("markets", []):
+                print(" ", m.get("canonicalMarket"), "|", m.get("period"), "|", m.get("rawName"),
+                      [(x.get("canonicalOutcome"), x.get("line"), x.get("odds"))
+                       for x in m.get("selections", [])][:4])
         return
 
     otras = {}
@@ -280,13 +307,13 @@ def main():
         nombre = f'{bruto.get("home")} vs {bruto.get("away")}'
         try:
             ev = {"home": bruto["home"], "away": bruto["away"],
-                  "id": bruto.get("id") or bruto.get("event_id") or nombre,
-                  "date": bruto.get("start_time") or bruto.get("starts_at") or ""}
+                  "id": bruto.get("eventId") or nombre,
+                  "date": bruto.get("startTime") or ""}
             otro = otras.get(clave_partido(ev["home"], ev["away"]))
             ref = cuotas_ganador(otro) if otro else {}
             if ref and valoracion.normalizar(otro["home"]) != valoracion.normalizar(ev["home"]):
                 ref = {"home": ref["away"], "away": ref["home"]}
-            for clave, cuota, texto in analizar(ev, ml, ref, cfg):
+            for clave, cuota, texto in analizar(ev, ml, ref, cfg, cuotas_lineas(bruto)):
                 if clave in enviados and cuota < enviados[clave] * 1.05:
                     continue
                 if os.environ.get("DARTS_API_KEY"):
