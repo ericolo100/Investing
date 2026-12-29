@@ -1,6 +1,6 @@
 {
   "casa": "bwin",
-  "referencia": "",
+  "referencia": "bet365",
   "ev_min": 0.04,
   "ev_max": 0.2,
   "hold": 0.65,
@@ -17,5 +17,5 @@
   "peso_jugadores": 0.3,
   "exigir_datos": false,
   "exigir_superioridad": false,
-  "con_estadisticas": true
+  "con_estadisticas": false
 }
