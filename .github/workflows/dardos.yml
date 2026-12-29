@@ -34,7 +34,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DARTS_API_KEY: ${{ secrets.DARTS_API }}
-          ODDSSOCKET_API_KEY: ${{ secrets.ODDSSOCKET_API_KEY }}
+          PULSESCORE_API_KEY: ${{ secrets.PULSESCORE_API_KEY }}
           MODO: ${{ inputs.modo }}
         run: |
           case "$MODO" in
