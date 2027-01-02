@@ -1,46 +1,40 @@
-name: Alertas iBroker (MNQ y MES)
+name: Futuros MiniSP500 Bot (1D)
 
 on:
   schedule:
-    # Lunes a viernes a las 23:30 UTC (00:30 hora España en invierno)
-    - cron: '30 23 * * 1-5'
-  workflow_dispatch: # Permite ejecutarlo manualmente para probar
+    - cron: "15 23 * * 1-5" # ~23:15 UTC (L-V), tras cierre diario de futuros
+  workflow_dispatch:
 
 permissions:
-  contents: write # Necesario para guardar state_ibroker.json
-
-concurrency:
-  group: run-bot
-  cancel-in-progress: false
+  contents: write
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
     steps:
-      - name: Descargar código
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          ref: main
 
-      - name: Configurar Python
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
-      - name: Instalar librerías
-        run: pip install pandas numpy yfinance requests
+      - name: Install dependencies
+        run: pip install -r requirements.txt
 
-      - name: Ejecutar bot
+      - name: Run SP500 Telegram Bot
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python bot_ibroker_alertas.py
+        run: python bot_sp500.py
 
-      - name: Guardar estado (state_ibroker.json)
+      - name: Commit updated bot state
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state_ibroker.json
-          git diff --staged --quiet || git commit -m "Actualizar estado del bot"
-          git pull --rebase --autostash origin main
-          git push
+          git add bot_state.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update bot_state.json [skip ci]"
+            git push
+          fi
