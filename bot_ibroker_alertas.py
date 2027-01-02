@@ -1,154 +1,172 @@
 import json
 import os
-from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
 
-STATE_FILE = "state_ibroker.json"
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
-
-# Activos a vigilar en 1D (con fallback si el ticker de futuros no devuelve datos suficientes)
-ASSETS = [
-    {"key": "MNQ", "name": "Micro Nasdaq (MNQ)", "symbol": "MNQ=F", "fallback": "NQ=F", "point_value": 2.0},
-    {"key": "MES", "name": "Micro S&P 500 (MES)", "symbol": "MES=F", "fallback": "ES=F", "point_value": 5.0},
-]
-
-
-def wma(series: pd.Series, window: int) -> pd.Series:
-    weights = np.arange(1, window + 1, dtype=float)
-    denom = weights.sum()
-    return series.rolling(window).apply(lambda x: np.dot(x, weights) / denom, raw=True)
-
-
-def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    close = df["Close"].astype(float)
-    df["SMA200"] = close.rolling(200).mean()
-
-    # HMA 100 = WMA(2 * WMA(50) - WMA(100), 10)
-    raw_hma = 2.0 * wma(close, 50) - wma(close, 100)
-    df["HMA100"] = wma(raw_hma, 10)
-    return df
-
-
-def fetch_daily_data(symbol: str, fallback: str) -> tuple[pd.DataFrame, str]:
-    for ticker in (symbol, fallback):
-        data = yf.download(ticker, period="3y", interval="1d", auto_adjust=False, progress=False)
-        if data is not None and not data.empty:
-            if isinstance(data.columns, pd.MultiIndex):
-                data.columns = data.columns.get_level_values(0)
-            data = data.dropna(subset=["Open", "Close"]).sort_index()
-            if len(data) >= 220:
-                return data, ticker
-    raise RuntimeError(f"No se pudieron descargar suficientes datos diarios para {symbol} ni {fallback}.")
-
-
-def send_telegram(message: str) -> None:
-    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
-        print("[AVISO TELEGRAM SIMULADO]\n" + message + "\n")
-        return
-    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": TELEGRAM_CHAT_ID,
-        "text": message,
-        "parse_mode": "HTML",
-    }
-    resp = requests.post(url, json=payload, timeout=15)
-    resp.raise_for_status()
+STATE_FILE = "bot_state.json"
+CSV_FALLBACK = "Futuros del Índice S&P 500 - Históricos.csv"
 
 
 def load_state() -> dict:
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
-    return {}
+    return {
+        "in_position": False,
+        "entry_price": 0.0,
+        "entry_date": None,
+        "current_nano_eq": 2,
+        "prev_nano_eq": 2,
+        "cumulative_profit": 0.0,
+        "last_processed_date": None,
+    }
 
 
 def save_state(state: dict) -> None:
     with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2, ensure_ascii=False)
+        json.dump(state, f, indent=2)
 
 
-def process_asset(asset: dict, state: dict) -> None:
-    key = asset["key"]
-    asset_state = state.get(
-        key,
-        {
-            "in_position": False,
-            "last_alert_key": None,
-            "last_bar": None,
-        },
+def send_telegram(message: str) -> None:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN")
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    if not token or not chat_id:
+        print("Aviso: faltan TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID.")
+        print(message)
+        return
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    resp = requests.post(
+        url,
+        json={"chat_id": chat_id, "text": message, "parse_mode": "HTML"},
+        timeout=20,
     )
+    resp.raise_for_status()
 
-    df, used_ticker = fetch_daily_data(asset["symbol"], asset["fallback"])
-    df = compute_indicators(df)
 
-    last_bar_str = df.index[-1].strftime("%Y-%m-%d")
-    row = df.iloc[-1]
-    prev = df.iloc[-2]
-
-    close_px = float(row["Close"])
-    hma100 = float(row["HMA100"])
-    sma200 = float(row["SMA200"])
-    prev_close = float(prev["Close"])
-    prev_sma200 = float(prev["SMA200"])
-
-    # Evaluar señal al cierre diario (1D)
-    signal = None
-    if not asset_state["in_position"]:
-        if close_px > hma100 and close_px > sma200:
-            signal = "BUY"
-    else:
-        if close_px < sma200 and prev_close < prev_sma200:
-            signal = "SELL"
-
-    # Si hay señal nueva, enviar aviso por Telegram y actualizar estado
-    if signal:
-        alert_key = f"{last_bar_str}:{signal}"
-        if asset_state["last_alert_key"] != alert_key:
-            if signal == "BUY":
-                asset_state["in_position"] = True
-                titulo = "🟢 COMPRA (en próxima apertura)"
-                detalle = "Cierre por encima de HMA 100 y SMA 200."
-            else:
-                asset_state["in_position"] = False
-                titulo = "🔴 VENTA / SALIDA (en próxima apertura)"
-                detalle = "Dos cierres consecutivos por debajo de la SMA 200."
-
-            msg = (
-                f"<b>{titulo}</b>\n"
-                f"Activo: <b>{asset['name']}</b> (<code>{used_ticker}</code>)\n"
-                f"Vela 1D: <code>{last_bar_str}</code>\n"
-                f"Cierre: <b>{close_px:,.2f}</b>\n"
-                f"HMA 100: <code>{hma100:,.2f}</code> | SMA 200: <code>{sma200:,.2f}</code>\n"
-                f"Cierre previo vs SMA200: <code>{prev_close:,.2f}</code> vs <code>{prev_sma200:,.2f}</code>\n"
-                f"Motivo: {detalle}\n"
-                f"<i>Ejecutar manualmente en iBroker | {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}</i>"
-            )
-            send_telegram(msg)
-            asset_state["last_alert_key"] = alert_key
-
-    asset_state["last_bar"] = last_bar_str
-    state[key] = asset_state
-    print(
-        f"[{last_bar_str}] {key} ({used_ticker}) | Close={close_px:,.2f} | "
-        f"HMA100={hma100:,.2f} | SMA200={sma200:,.2f} | in_position={asset_state['in_position']}"
+def load_investing_csv(path: str) -> pd.DataFrame:
+    df = pd.read_csv(path, encoding="utf-8-sig")
+    df["Date"] = pd.to_datetime(df["Fecha"], format="%d.%m.%Y")
+    df["Close"] = (
+        df["Último"]
+        .astype(str)
+        .str.replace(".", "", regex=False)
+        .str.replace(",", ".", regex=False)
+        .astype(float)
     )
+    return df.sort_values("Date").drop_duplicates("Date").set_index("Date")[["Close"]]
+
+
+def load_prices() -> pd.DataFrame:
+    try:
+        df = yf.download("ES=F", period="2y", interval="1d", auto_adjust=True, progress=False)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        if not df.empty and "Close" in df.columns:
+            out = df[["Close"]].dropna().copy()
+            out.index = pd.to_datetime(out.index).tz_localize(None)
+            return out.sort_index()
+    except Exception as exc:
+        print(f"Fallo yfinance ({exc}), usando CSV local si existe.")
+
+    if os.path.exists(CSV_FALLBACK):
+        return load_investing_csv(CSV_FALLBACK)
+    raise RuntimeError("No se pudieron cargar datos diarios de ES=F.")
+
+
+def wma(series: pd.Series, length: int) -> pd.Series:
+    weights = np.arange(1, length + 1, dtype=float)
+    w_sum = weights.sum()
+    return series.rolling(length).apply(lambda x: np.dot(x, weights) / w_sum, raw=True)
+
+
+def hma(series: pd.Series, length: int) -> pd.Series:
+    return wma(2 * wma(series, length // 2) - wma(series, length), int(np.sqrt(length)))
+
+
+def calculate_next_size(cum_profit: float, prev_nano_eq: int) -> int:
+    target = 2 + int(max(0.0, cum_profit) // 500)
+    return max(2, min(target, prev_nano_eq + 1))
+
+
+def format_size(nano_eq: int) -> tuple[str, float, float]:
+    if nano_eq >= 10:
+        return "1 Micro (MES)", 5.0, 0.5 * 10
+    return f"{nano_eq} Nano", nano_eq * 0.5, 0.5 * nano_eq
 
 
 def main() -> None:
+    df = load_prices()
+    close = df["Close"]
+
+    sma200 = close.rolling(200).mean()
+    hma100 = hma(close, 100)
+    dpo50 = close - close.rolling(50).mean().shift(50 // 2 + 1)
+
+    last_date = df.index[-1].strftime("%Y-%m-%d")
+    c_now, c_prev = float(close.iloc[-1]), float(close.iloc[-2])
+    sma_now, sma_prev = float(sma200.iloc[-1]), float(sma200.iloc[-2])
+    hma_now = float(hma100.iloc[-1])
+    dpo_now = float(dpo50.iloc[-1])
+
     state = load_state()
-    for asset in ASSETS:
-        try:
-            process_asset(asset, state)
-        except Exception as exc:
-            err_msg = f"⚠️ <b>Error en bot iBroker ({asset['key']})</b>\n<code>{exc}</code>"
-            print(err_msg)
-            send_telegram(err_msg)
+    if state.get("last_processed_date") == last_date:
+        print(f"Sesión {last_date} ya procesada.")
+        return
+
+    entry_signal = (c_now > hma_now) and (c_now > sma_now) and (dpo_now > -100)
+    exit_sma2 = (c_now < sma_now) and (c_prev < sma_prev)
+    exit_dpo1 = dpo_now < -100
+    exit_signal = exit_sma2 or exit_dpo1
+
+    msg = None
+
+    if not state["in_position"] and entry_signal:
+        nano_eq = calculate_next_size(state["cumulative_profit"], state["prev_nano_eq"])
+        label, _, _ = format_size(nano_eq)
+        state["in_position"] = True
+        state["entry_price"] = c_now
+        state["entry_date"] = last_date
+        state["current_nano_eq"] = nano_eq
+        msg = (
+            f"🟢 <b>ENTRADA LARGO SP500 (1D)</b>\n"
+            f"Fecha: {last_date}\n"
+            f"Precio: <b>{c_now:.2f}</b>\n"
+            f"Tamaño: <b>{label}</b>\n"
+            f"Acumulado neto: ${state['cumulative_profit']:.2f}"
+        )
+
+    elif state["in_position"] and exit_signal:
+        nano_eq = state["current_nano_eq"]
+        label, point_val, comm = format_size(nano_eq)
+        raw_pts = c_now - state["entry_price"]
+        pnl = (raw_pts - 0.5) * point_val - comm
+        state["cumulative_profit"] += pnl
+        state["prev_nano_eq"] = nano_eq
+        state["in_position"] = False
+        reason = "DPO50 < -100" if exit_dpo1 else "SMA200 (2 sesiones)"
+
+        msg = (
+            f"🔴 <b>SALIDA LARGO SP500 (1D)</b>\n"
+            f"Fecha: {last_date} ({reason})\n"
+            f"Entrada: {state['entry_price']:.2f} → Salida: <b>{c_now:.2f}</b>\n"
+            f"Tamaño: {label} | Puntos: {raw_pts:+.2f}\n"
+            f"PnL neto: <b>${pnl:+.2f}</b>\n"
+            f"Acumulado neto: <b>${state['cumulative_profit']:+.2f}</b>"
+        )
+
+    state["last_processed_date"] = last_date
     save_state(state)
+
+    if msg:
+        send_telegram(msg)
+    else:
+        print(
+            f"[{last_date}] Sin señal | Cierre={c_now:.2f} | "
+            f"Pos={state['in_position']} | Acum=${state['cumulative_profit']:.2f}"
+        )
 
 
 if __name__ == "__main__":
